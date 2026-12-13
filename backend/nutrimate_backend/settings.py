@@ -6,17 +6,14 @@ from django.core.exceptions import ImproperlyConfigured
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DEBUG = os.environ.get("DJANGO_DEBUG", "true").lower() == "true"
+DEBUG = os.environ.get("DJANGO_DEBUG", "false").lower() == "true"
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY")
 if not SECRET_KEY:
-    if not DEBUG:
-        raise ImproperlyConfigured(
-            "DJANGO_SECRET_KEY must be set when DJANGO_DEBUG is false."
-        )
-    SECRET_KEY = "local-development-only-insecure-key"
+    raise ImproperlyConfigured("DJANGO_SECRET_KEY must be set.")
 ALLOWED_HOSTS = os.environ.get(
     "DJANGO_ALLOWED_HOSTS", "127.0.0.1,localhost,10.0.2.2"
 ).split(",")
+ALLOWED_HOSTS = [host.strip() for host in ALLOWED_HOSTS if host.strip()]
 
 INSTALLED_APPS = [
     "django.contrib.admin",
@@ -27,6 +24,7 @@ INSTALLED_APPS = [
     "django.contrib.staticfiles",
     "corsheaders",
     "rest_framework",
+    "rest_framework_simplejwt.token_blacklist",
     "api",
 ]
 
@@ -88,11 +86,21 @@ REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.IsAuthenticated",
     ],
+    "DEFAULT_THROTTLE_RATES": {
+        "login": "10/minute",
+        "registration": "5/hour",
+        "email_verification_request": "3/hour",
+        "password_reset_request": "5/hour",
+        "password_reset_confirm": "10/hour",
+    },
 }
 SIMPLE_JWT = {
     "ACCESS_TOKEN_LIFETIME": timedelta(minutes=30),
     "REFRESH_TOKEN_LIFETIME": timedelta(days=7),
     "AUTH_HEADER_TYPES": ("Bearer",),
+    "CHECK_REVOKE_TOKEN": True,
+    "ROTATE_REFRESH_TOKENS": True,
+    "BLACKLIST_AFTER_ROTATION": True,
 }
 
 CORS_ALLOWED_ORIGINS = [
@@ -100,7 +108,40 @@ CORS_ALLOWED_ORIGINS = [
     for origin in os.environ.get("CORS_ALLOWED_ORIGINS", "").split(",")
     if origin.strip()
 ]
-CORS_ALLOW_ALL_ORIGINS = DEBUG
+CORS_ALLOW_ALL_ORIGINS = (
+    DEBUG and os.environ.get("DJANGO_ALLOW_ALL_CORS", "false").lower() == "true"
+)
+
+SECURE_SSL_REDIRECT = os.environ.get(
+    "DJANGO_SECURE_SSL_REDIRECT", str(not DEBUG)
+).lower() == "true"
+SECURE_HSTS_SECONDS = int(
+    os.environ.get("DJANGO_SECURE_HSTS_SECONDS", "0" if DEBUG else "31536000")
+)
+proxy_ssl_header = os.environ.get("DJANGO_SECURE_PROXY_SSL_HEADER", "").strip()
+if proxy_ssl_header:
+    header, separator, value = proxy_ssl_header.partition(",")
+    if not separator or not header.strip() or not value.strip():
+        raise ImproperlyConfigured(
+            "DJANGO_SECURE_PROXY_SSL_HEADER must contain a header and value separated by a comma."
+        )
+    SECURE_PROXY_SSL_HEADER = (header.strip(), value.strip())
+SESSION_COOKIE_SECURE = not DEBUG
+CSRF_COOKIE_SECURE = not DEBUG
+
+cache_backend = os.environ.get("DJANGO_CACHE_BACKEND", "").strip()
+cache_location = os.environ.get("DJANGO_CACHE_LOCATION", "").strip()
+if cache_backend or cache_location:
+    if not cache_backend or not cache_location:
+        raise ImproperlyConfigured(
+            "Set both DJANGO_CACHE_BACKEND and DJANGO_CACHE_LOCATION."
+        )
+    CACHES = {
+        "default": {
+            "BACKEND": cache_backend,
+            "LOCATION": cache_location,
+        }
+    }
 
 EMAIL_HOST = os.environ.get("DJANGO_EMAIL_HOST", "")
 EMAIL_PORT = int(os.environ.get("DJANGO_EMAIL_PORT", "587"))

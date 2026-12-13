@@ -579,7 +579,7 @@ class _ProfileTabState extends State<_ProfileTab> {
         currentPassword: values.$1,
         newPassword: values.$2,
       );
-      if (mounted) _message('Password changed successfully.');
+      if (mounted) widget.onLogout();
     } on ApiException catch (error) {
       if (mounted) _message(error.message);
     }

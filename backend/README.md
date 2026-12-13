@@ -10,7 +10,9 @@ From this folder, create and activate a virtual environment, then install:
 ```powershell
 py -3.13 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+$env:DJANGO_DEBUG = "true"
+$env:DJANGO_SECRET_KEY = [guid]::NewGuid().ToString()
+pip install -r requirements.lock
 python manage.py migrate
 python manage.py createsuperuser --email nutrimate@admin.com --name "NutriMate Administrator"
 python manage.py runserver 0.0.0.0:8000
@@ -33,8 +35,8 @@ The API is served under `/api/v1/`. The Flutter Android emulator uses
 
 For a physical phone on the same Wi-Fi, use the computer's LAN IPv4 address
 (for example `192.168.1.7`) for the Flutter API URL and allow that host in
-Django. In PowerShell, replace the example IP with the computer's current
-address, then start the server:
+Django. This HTTP setup is for local development only. In PowerShell, replace
+the example IP with the computer's current address, then start the server:
 
 ```powershell
 $env:DJANGO_ALLOWED_HOSTS = "127.0.0.1,localhost,10.0.2.2,192.168.1.7"
@@ -68,6 +70,7 @@ time to override the Flutter default.
 - `GET|POST /foods/`, `GET|PATCH|DELETE /foods/{id}/`
 - `GET|POST /meals/`, `GET|PATCH|DELETE /meals/{id}/`
 - `GET|PUT /water/today/`
+- `GET /water/daily/?date=YYYY-MM-DD`
 - `GET|POST /water/entries/`, `GET|PATCH|DELETE /water/entries/{id}/`
 - `GET|POST /measurements/`, `GET|PATCH|DELETE /measurements/{id}/`
 - `GET|POST /content/`, `GET|PATCH|DELETE /content/{id}/`
@@ -104,9 +107,36 @@ in-app feed when their publish time is reached; push delivery is not configured.
 User export and admin reports contain only the requesting user's data or
 aggregate counts, respectively.
 
-`DEBUG` defaults to true for local development. Before deployment, configure a
-unique `DJANGO_SECRET_KEY`, set `DJANGO_DEBUG=false`, and set
-`DJANGO_ALLOWED_HOSTS` and `CORS_ALLOWED_ORIGINS`. SQLite is intended for local
-development and small deployments; assess database concurrency and backup
-requirements before using it in production. The supplied local admin password
-is weak; change it before exposing the backend beyond local development.
+Daily water totals include itemized water entries plus an explicit
+`manual_adjustment_ml` value. This preserves totals entered before itemized
+logging was available and prevents entry create/update/delete operations from
+silently losing those amounts. The daily endpoint returns a selected date's
+saved total without creating an empty database row.
+
+Login, public registration, email-verification requests, and password-reset
+endpoints use scoped API throttles. Django's default local-memory cache is
+process-local; configure a shared cache for multi-worker or multi-instance
+deployments by setting both `DJANGO_CACHE_BACKEND` and `DJANGO_CACHE_LOCATION`.
+Install the selected backend's required package separately when applicable.
+
+`DJANGO_DEBUG` defaults to false and `DJANGO_SECRET_KEY` is required. For
+production, set a unique secret, `DJANGO_DEBUG=false`,
+`DJANGO_ALLOWED_HOSTS`, and explicit `CORS_ALLOWED_ORIGINS`; configure the
+reverse proxy to serve HTTPS. If TLS terminates at a trusted proxy, set
+`DJANGO_SECURE_PROXY_SSL_HEADER` to a comma-separated Django header/value pair
+(for example `HTTP_X_FORWARDED_PROTO,https`) only when that proxy removes
+client-supplied copies of the header and sets its own value.
+`SECURE_SSL_REDIRECT`, secure cookies, and HSTS are enabled by default when
+debug is off. Do not enable `DJANGO_ALLOW_ALL_CORS` outside isolated local
+development. SQLite is intended for local development and small deployments;
+assess database concurrency and backup requirements before using it in
+production.
+
+`requirements.lock` pins the backend dependency graph and hashes. Update it
+from the declared ranges in `requirements.txt` using pip-tools, review the
+resolved versions, and install from the lock file for repeatable environments.
+For signed Android release artifacts, provide `NUTRIMATE_ANDROID_KEYSTORE`,
+`NUTRIMATE_ANDROID_STORE_PASSWORD`, `NUTRIMATE_ANDROID_KEY_ALIAS`, and
+`NUTRIMATE_ANDROID_KEY_PASSWORD` through a protected build environment. Never
+commit keystores or signing passwords; without these values the release build
+is unsigned rather than signed with the debug key.

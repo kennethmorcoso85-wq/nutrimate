@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -18,15 +20,22 @@ class ApiException implements Exception {
 }
 
 class NutriMateApi {
-  NutriMateApi({http.Client? client, String? baseUrl})
-    : _client = client ?? http.Client(),
-      _baseUrl = _normalizeBaseUrl(baseUrl ?? _defaultApiBaseUrl());
+  NutriMateApi({
+    http.Client? client,
+    String? baseUrl,
+    FlutterSecureStorage? secureStorage,
+    this.requestTimeout = const Duration(seconds: 20),
+  }) : _client = client ?? http.Client(),
+       _baseUrl = _normalizeBaseUrl(baseUrl ?? _defaultApiBaseUrl()),
+       _secureStorage = secureStorage ?? const FlutterSecureStorage();
 
   static const _accessKey = 'nutrimate.api.access';
   static const _refreshKey = 'nutrimate.api.refresh';
 
   final http.Client _client;
   final String _baseUrl;
+  final FlutterSecureStorage _secureStorage;
+  final Duration requestTimeout;
   SharedPreferences? _preferences;
   String? _accessToken;
   String? _refreshToken;
@@ -44,8 +53,21 @@ class NutriMateApi {
 
   Future<void> initialize() async {
     _preferences = await SharedPreferences.getInstance();
-    _accessToken = _preferences!.getString(_accessKey);
-    _refreshToken = _preferences!.getString(_refreshKey);
+    _accessToken = await _loadToken(_accessKey);
+    _refreshToken = await _loadToken(_refreshKey);
+  }
+
+  Future<String?> _loadToken(String key) async {
+    final secureValue = await _secureStorage.read(key: key);
+    final legacyValue = _preferences!.getString(key);
+    if (secureValue != null) {
+      if (legacyValue != null) await _preferences!.remove(key);
+      return secureValue;
+    }
+    if (legacyValue == null) return null;
+    await _secureStorage.write(key: key, value: legacyValue);
+    await _preferences!.remove(key);
+    return legacyValue;
   }
 
   Future<LocalAccount?> restoreSession() async {
@@ -89,14 +111,16 @@ class NutriMateApi {
         'The server returned an invalid login response.',
       );
     }
-    await _preferences!.setString(_accessKey, _accessToken!);
-    await _preferences!.setString(_refreshKey, _refreshToken!);
+    await _secureStorage.write(key: _accessKey, value: _accessToken);
+    await _secureStorage.write(key: _refreshKey, value: _refreshToken);
     return currentUser();
   }
 
   Future<void> logout() async {
     _accessToken = null;
     _refreshToken = null;
+    await _secureStorage.delete(key: _accessKey);
+    await _secureStorage.delete(key: _refreshKey);
     await _preferences?.remove(_accessKey);
     await _preferences?.remove(_refreshKey);
   }
@@ -312,13 +336,21 @@ class NutriMateApi {
     'carbs': meal.carbs,
     'fat': meal.fat,
     'notes': meal.notes,
-    'created_at': meal.createdAt.toIso8601String(),
+    'created_at': meal.createdAt.toUtc().toIso8601String(),
   };
 
+  Future<Map<String, dynamic>> dailyWater(DateTime date) {
+    final dateValue = _dateQueryValue(date);
+    return _request('GET', 'water/daily/?date=$dateValue');
+  }
+
   Future<int> todayWater() async {
-    final result = await _request('GET', 'water/today/');
+    final result = await todayWaterDetails();
     return result['amount_ml'] as int? ?? 0;
   }
+
+  Future<Map<String, dynamic>> todayWaterDetails() =>
+      _request('GET', 'water/today/');
 
   Future<int> setTodayWater(int amountMl) async {
     final result = await _request(
@@ -332,8 +364,18 @@ class NutriMateApi {
   Future<List<Map<String, dynamic>>> waterEntries() =>
       _requestList('water/entries/');
 
-  Future<Map<String, dynamic>> createWaterEntry(int amountMl) =>
-      _request('POST', 'water/entries/', body: {'amount_ml': amountMl});
+  Future<Map<String, dynamic>> createWaterEntry(
+    int amountMl, {
+    DateTime? recordedAt,
+  }) => _request(
+    'POST',
+    'water/entries/',
+    body: {
+      'amount_ml': amountMl,
+      if (recordedAt != null)
+        'recorded_at': recordedAt.toUtc().toIso8601String(),
+    },
+  );
 
   Future<Map<String, dynamic>> updateWaterEntry(
     int id, {
@@ -377,7 +419,7 @@ class NutriMateApi {
     bool authenticated = true,
     bool retryUnauthorized = true,
   }) async {
-    final uri = Uri.parse('$_baseUrl$path');
+    final uri = _requestUri(path);
     final headers = <String, String>{'Accept': 'application/json'};
     if (body != null) headers['Content-Type'] = 'application/json';
     if (authenticated && _accessToken != null) {
@@ -388,9 +430,11 @@ class NutriMateApi {
       final request = http.Request(method, uri)
         ..headers.addAll(headers)
         ..body = body == null ? '' : jsonEncode(body);
-      response = await http.Response.fromStream(await _client.send(request));
+      response = await _sendRequest(request).timeout(requestTimeout);
     } on http.ClientException catch (error) {
       throw ApiException('Cannot connect to NutriMate API: ${error.message}');
+    } on TimeoutException {
+      throw const ApiException('The API request timed out. Please try again.');
     } on FormatException {
       throw const ApiException('The API address is invalid.');
     }
@@ -414,25 +458,34 @@ class NutriMateApi {
       );
     }
     if (response.bodyBytes.isEmpty) return {};
-    final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+    final decoded = _decodeResponse(response);
     if (decoded is Map<String, dynamic>) return decoded;
     throw const ApiException('The API returned an unexpected response.');
   }
 
-  Future<List<Map<String, dynamic>>> _requestList(String path) async {
-    final uri = Uri.parse('$_baseUrl$path');
+  Future<List<Map<String, dynamic>>> _requestList(
+    String path, {
+    bool retryUnauthorized = true,
+  }) async {
+    final uri = _requestUri(path);
     final headers = <String, String>{'Accept': 'application/json'};
     if (_accessToken != null) {
       headers['Authorization'] = 'Bearer $_accessToken';
     }
     late http.Response response;
     try {
-      response = await _client.get(uri, headers: headers);
+      response = await _client
+          .get(uri, headers: headers)
+          .timeout(requestTimeout);
     } on http.ClientException catch (error) {
       throw ApiException('Cannot connect to NutriMate API: ${error.message}');
+    } on TimeoutException {
+      throw const ApiException('The API request timed out. Please try again.');
     }
-    if (response.statusCode == 401 && await _refreshAccessToken()) {
-      return _requestList(path);
+    if (response.statusCode == 401 &&
+        retryUnauthorized &&
+        await _refreshAccessToken()) {
+      return _requestList(path, retryUnauthorized: false);
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw ApiException(
@@ -440,8 +493,9 @@ class NutriMateApi {
         statusCode: response.statusCode,
       );
     }
-    final decoded = jsonDecode(utf8.decode(response.bodyBytes));
-    if (decoded is! List<dynamic>) {
+    final decoded = _decodeResponse(response);
+    if (decoded is! List<dynamic> ||
+        decoded.any((item) => item is! Map<String, dynamic>)) {
       throw const ApiException('The API returned an unexpected list response.');
     }
     return decoded.cast<Map<String, dynamic>>();
@@ -472,13 +526,45 @@ class NutriMateApi {
       return false;
     }
     _accessToken = access;
-    await _preferences!.setString(_accessKey, access);
+    await _secureStorage.write(key: _accessKey, value: access);
+    final refresh = response['refresh'] as String?;
+    if (refresh != null) {
+      _refreshToken = refresh;
+      await _secureStorage.write(key: _refreshKey, value: refresh);
+    }
     return true;
   }
 
+  Uri _requestUri(String path) {
+    final baseUri = _parseUri(_baseUrl);
+    if (kReleaseMode && baseUri.scheme != 'https') {
+      throw const ApiException('HTTPS is required in release builds.');
+    }
+    return _parseUri('$_baseUrl$path');
+  }
+
+  Uri _parseUri(String value) {
+    try {
+      return Uri.parse(value);
+    } on FormatException {
+      throw const ApiException('The API address is invalid.');
+    }
+  }
+
+  Object? _decodeResponse(http.Response response) {
+    try {
+      return jsonDecode(utf8.decode(response.bodyBytes));
+    } on FormatException {
+      throw const ApiException('The API returned an invalid JSON response.');
+    }
+  }
+
+  Future<http.Response> _sendRequest(http.Request request) async =>
+      http.Response.fromStream(await _client.send(request));
+
   String _errorMessage(http.Response response) {
     try {
-      final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+      final decoded = _decodeResponse(response);
       if (decoded is Map<String, dynamic>) {
         final detail = decoded['detail'];
         if (detail is String) return detail;
@@ -488,7 +574,7 @@ class NutriMateApi {
             .toList();
         if (messages.isNotEmpty) return messages.join('\n');
       }
-    } on FormatException {
+    } on ApiException {
       // Use the status-based message below for non-JSON error responses.
     }
     return 'The API request failed (${response.statusCode}).';

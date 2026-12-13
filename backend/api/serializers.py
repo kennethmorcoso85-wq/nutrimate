@@ -48,6 +48,21 @@ class UserSerializer(serializers.ModelSerializer):
         return value
 
 
+class AdminUserSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = User
+        fields = [
+            "id",
+            "name",
+            "email",
+            "role",
+            "is_active",
+            "is_email_verified",
+            "date_joined",
+        ]
+        read_only_fields = fields
+
+
 class ChangePasswordSerializer(serializers.Serializer):
     current_password = serializers.CharField(write_only=True)
     new_password = serializers.CharField(write_only=True)
@@ -176,6 +191,40 @@ class FoodSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ["id", "category_name", "created_at", "updated_at"]
 
+    def validate(self, attrs):
+        instance = self.instance
+        serving_size = attrs.get(
+            "serving_size",
+            instance.serving_size if instance is not None else None,
+        )
+        if serving_size is not None and serving_size <= 0:
+            raise serializers.ValidationError(
+                {"serving_size": "Serving size must be greater than zero."}
+            )
+
+        for nutrient in ("protein", "carbs", "fat"):
+            value = attrs.get(
+                nutrient,
+                getattr(instance, nutrient, None) if instance is not None else None,
+            )
+            if value is not None and value < 0:
+                raise serializers.ValidationError(
+                    {nutrient: "Nutrition values cannot be negative."}
+                )
+
+        unit = attrs.get(
+            "serving_unit",
+            instance.serving_unit if instance is not None else None,
+        )
+        if unit is not None:
+            unit = unit.strip()
+            if not unit:
+                raise serializers.ValidationError(
+                    {"serving_unit": "Serving unit cannot be blank."}
+                )
+            attrs["serving_unit"] = unit
+        return attrs
+
 
 class MealRecordSerializer(serializers.ModelSerializer):
     food = serializers.PrimaryKeyRelatedField(
@@ -241,8 +290,8 @@ class MealRecordSerializer(serializers.ModelSerializer):
 class DailyWaterSerializer(serializers.ModelSerializer):
     class Meta:
         model = DailyWater
-        fields = ["date", "amount_ml", "updated_at"]
-        read_only_fields = ["date", "updated_at"]
+        fields = ["date", "amount_ml", "manual_adjustment_ml", "updated_at"]
+        read_only_fields = ["date", "manual_adjustment_ml", "updated_at"]
 
     def validate_amount_ml(self, value):
         if value > 15000:

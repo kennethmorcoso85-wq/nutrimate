@@ -1,6 +1,10 @@
+from decimal import Decimal
+
 from django.contrib.auth.base_user import BaseUserManager
 from django.contrib.auth.models import AbstractUser
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
+from django.db.models import Q
 from django.utils import timezone
 
 
@@ -48,10 +52,36 @@ class User(AbstractUser):
     REQUIRED_FIELDS = ["name"]
     objects = UserManager()
 
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    Q(role="admin", is_staff=True)
+                    | Q(role="user", is_staff=False, is_superuser=False)
+                ),
+                name="user_role_matches_staff_status",
+            )
+        ]
+
+    def clean(self):
+        super().clean()
+        self.is_staff = self.is_staff or self.is_superuser
+        self.role = self.Role.ADMIN if self.is_staff else self.Role.USER
+
     def save(self, *args, **kwargs):
         self.email = self.email.strip().lower()
-        if self.is_staff or self.is_superuser:
-            self.role = self.Role.ADMIN
+        fields = kwargs.get("update_fields")
+        if self.is_superuser and not self.is_staff:
+            self.is_staff = True
+            if fields is not None:
+                fields = set(fields) | {"is_staff"}
+        role = self.Role.ADMIN if self.is_staff or self.is_superuser else self.Role.USER
+        if self.role != role:
+            self.role = role
+        if fields is not None:
+            fields = set(fields) | {"role"}
+        if fields is not None:
+            kwargs["update_fields"] = fields
         super().save(*args, **kwargs)
 
     def __str__(self):
@@ -82,12 +112,32 @@ class Food(models.Model):
     category = models.ForeignKey(
         FoodCategory, on_delete=models.PROTECT, related_name="foods"
     )
-    serving_size = models.DecimalField(max_digits=8, decimal_places=2, default=100)
+    serving_size = models.DecimalField(
+        max_digits=8,
+        decimal_places=2,
+        default=100,
+        validators=[MinValueValidator(Decimal("0.01"))],
+    )
     serving_unit = models.CharField(max_length=32, default="g")
     calories = models.PositiveIntegerField(default=0)
-    protein = models.DecimalField(max_digits=8, decimal_places=2, default=0)
-    carbs = models.DecimalField(max_digits=8, decimal_places=2, default=0)
-    fat = models.DecimalField(max_digits=8, decimal_places=2, default=0)
+    protein = models.DecimalField(
+        max_digits=8,
+        decimal_places=2,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
+    carbs = models.DecimalField(
+        max_digits=8,
+        decimal_places=2,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
+    fat = models.DecimalField(
+        max_digits=8,
+        decimal_places=2,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
     data_source = models.CharField(max_length=200, blank=True)
     status = models.CharField(
         max_length=12, choices=Status.choices, default=Status.DRAFT
@@ -97,6 +147,24 @@ class Food(models.Model):
 
     class Meta:
         ordering = ["name"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(serving_size__gt=0),
+                name="food_serving_size_positive",
+            ),
+            models.CheckConstraint(
+                condition=Q(protein__gte=0),
+                name="food_protein_nonnegative",
+            ),
+            models.CheckConstraint(
+                condition=Q(carbs__gte=0),
+                name="food_carbs_nonnegative",
+            ),
+            models.CheckConstraint(
+                condition=Q(fat__gte=0),
+                name="food_fat_nonnegative",
+            ),
+        ]
 
     def __str__(self):
         return self.name
@@ -111,7 +179,15 @@ class MealRecord(models.Model):
         blank=True,
         related_name="meal_records",
     )
-    servings = models.DecimalField(max_digits=6, decimal_places=2, default=1)
+    servings = models.DecimalField(
+        max_digits=6,
+        decimal_places=2,
+        default=1,
+        validators=[
+            MinValueValidator(Decimal("0.01")),
+            MaxValueValidator(Decimal("100")),
+        ],
+    )
     name = models.CharField(max_length=160)
     category = models.CharField(max_length=40)
     calories = models.PositiveIntegerField()
@@ -123,28 +199,50 @@ class MealRecord(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(servings__gte=Decimal("0.01"), servings__lte=Decimal("100")),
+                name="meal_servings_in_range",
+            )
+        ]
 
 
 class DailyWater(models.Model):
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="water")
     date = models.DateField()
-    amount_ml = models.PositiveIntegerField(default=0)
+    amount_ml = models.PositiveIntegerField(
+        default=0,
+        validators=[MaxValueValidator(15000)],
+    )
+    manual_adjustment_ml = models.IntegerField(default=0)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=["user", "date"], name="unique_user_water_day")
+            models.UniqueConstraint(fields=["user", "date"], name="unique_user_water_day"),
+            models.CheckConstraint(
+                condition=Q(amount_ml__lte=15000),
+                name="daily_water_amount_within_limit",
+            ),
         ]
         ordering = ["-date"]
 
 
 class WaterLogEntry(models.Model):
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="water_entries")
-    amount_ml = models.PositiveIntegerField()
+    amount_ml = models.PositiveIntegerField(
+        validators=[MinValueValidator(1), MaxValueValidator(5000)],
+    )
     recorded_at = models.DateTimeField(default=timezone.now)
 
     class Meta:
         ordering = ["-recorded_at"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(amount_ml__gte=1, amount_ml__lte=5000),
+                name="water_entry_amount_in_range",
+            )
+        ]
 
 
 class BodyMeasurement(models.Model):
@@ -153,17 +251,41 @@ class BodyMeasurement(models.Model):
         on_delete=models.CASCADE,
         related_name="body_measurements",
     )
-    weight_kg = models.DecimalField(max_digits=5, decimal_places=2)
+    weight_kg = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        validators=[
+            MinValueValidator(Decimal("0.01")),
+            MaxValueValidator(Decimal("500")),
+        ],
+    )
     height_cm = models.DecimalField(
         max_digits=5,
         decimal_places=2,
         null=True,
         blank=True,
+        validators=[
+            MinValueValidator(Decimal("50")),
+            MaxValueValidator(Decimal("300")),
+        ],
     )
     measured_at = models.DateTimeField(default=timezone.now)
 
     class Meta:
         ordering = ["-measured_at"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(weight_kg__gt=0, weight_kg__lte=500),
+                name="measurement_weight_in_range",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(height_cm__isnull=True)
+                    | Q(height_cm__gte=50, height_cm__lte=300)
+                ),
+                name="measurement_height_in_range",
+            ),
+        ]
 
 
 class EmailActionCode(models.Model):
@@ -174,11 +296,18 @@ class EmailActionCode(models.Model):
     user = models.ForeignKey(User, on_delete=models.CASCADE)
     purpose = models.CharField(max_length=20, choices=Purpose.choices)
     code_hash = models.CharField(max_length=64)
+    failed_attempts = models.PositiveSmallIntegerField(default=0)
     expires_at = models.DateTimeField()
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "purpose"],
+                name="unique_user_email_action_code",
+            )
+        ]
 
 
 class EducationArticle(models.Model):

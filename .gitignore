@@ -31,7 +31,7 @@ migrate_working_dir/
 .pub-cache/
 .pub/
 /build/
-/backend/db.sqlite3
+/backend/db.sqlite3*
 /coverage/
 
 # Symbolication related

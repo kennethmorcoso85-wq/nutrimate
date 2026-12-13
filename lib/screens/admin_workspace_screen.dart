@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
@@ -534,7 +536,7 @@ class _AdminOverviewState extends State<_AdminOverview> {
                 ),
                 const SizedBox(height: 14),
                 const _DemoNotice(
-                  text: 'Dashboard statistics and account/food management use the Django REST API. Audit logging, content publishing, and notifications still need implementation.',
+                  text: 'Dashboard statistics, account and food management, content publishing, announcements, and audit events are connected to the Django REST API.',
                 ),
                 const SizedBox(height: 16),
                 if (wide)
@@ -599,11 +601,33 @@ class _UserManagementTab extends StatefulWidget {
 class _UserManagementTabState extends State<_UserManagementTab> {
   String _query = '';
   late Future<List<LocalAccount>> _accounts;
+  Timer? _searchTimer;
 
   @override
   void initState() {
     super.initState();
     _accounts = widget.api.adminUsers();
+  }
+
+  @override
+  void dispose() {
+    _searchTimer?.cancel();
+    super.dispose();
+  }
+
+  void _searchAccounts(String value) {
+    _query = value;
+    _searchTimer?.cancel();
+    if (value.trim().isEmpty) {
+      setState(() => _accounts = widget.api.adminUsers());
+      return;
+    }
+    setState(() {});
+    _searchTimer = Timer(const Duration(milliseconds: 300), () {
+      if (mounted) {
+        setState(() => _accounts = widget.api.adminUsers(search: value));
+      }
+    });
   }
 
   @override
@@ -639,10 +663,7 @@ class _UserManagementTabState extends State<_UserManagementTab> {
           ),
           const SizedBox(height: 12),
           TextField(
-            onChanged: (value) => setState(() {
-              _query = value;
-              _accounts = widget.api.adminUsers(search: value);
-            }),
+            onChanged: _searchAccounts,
             decoration: InputDecoration(
               hintText: 'Search name or email',
               prefixIcon: const Icon(Icons.search),
@@ -650,10 +671,7 @@ class _UserManagementTabState extends State<_UserManagementTab> {
                   ? null
                   : IconButton(
                       tooltip: 'Clear search',
-                      onPressed: () => setState(() {
-                        _query = '';
-                        _accounts = widget.api.adminUsers();
-                      }),
+                      onPressed: () => _searchAccounts(''),
                       icon: const Icon(Icons.close),
                     ),
             ),

@@ -6,7 +6,9 @@ class _ProgressTab extends StatefulWidget {
     required this.meals,
     required this.allMeals,
     required this.waterMl,
+    required this.waterAdjustmentMl,
     required this.goals,
+    required this.units,
     required this.selectedDate,
     required this.waterEntries,
     required this.onSelectDate,
@@ -19,7 +21,9 @@ class _ProgressTab extends StatefulWidget {
   final List<MealRecord> meals;
   final List<MealRecord> allMeals;
   final int waterMl;
+  final int waterAdjustmentMl;
   final NutritionGoals goals;
+  final String units;
   final DateTime selectedDate;
   final List<_WaterLogEntry> waterEntries;
   final VoidCallback onSelectDate;
@@ -44,6 +48,23 @@ class _ProgressTabState extends State<_ProgressTab> {
 
   void _reloadMeasurements() {
     _measurements = widget.api.measurements();
+  }
+
+  bool get _imperial => widget.units == 'Imperial';
+
+  String _formatWeight(Object? value) {
+    final kilograms = double.tryParse('$value');
+    if (kilograms == null) return 'Weight not recorded';
+    final weight = weightToDisplayUnits(kilograms, imperial: _imperial);
+    return '${weight.toStringAsFixed(1)} ${_imperial ? 'lb' : 'kg'}';
+  }
+
+  String _formatHeight(Object? value) {
+    if (value == null) return 'Height not recorded';
+    final centimeters = double.tryParse('$value');
+    if (centimeters == null) return 'Height not recorded';
+    final height = heightToDisplayUnits(centimeters, imperial: _imperial);
+    return '${height.toStringAsFixed(1)} ${_imperial ? 'in' : 'cm'}';
   }
 
   List<MealRecord> get _periodMeals {
@@ -282,7 +303,7 @@ class _ProgressTabState extends State<_ProgressTab> {
                 builder: (context) => AlertDialog(
                   title: const Text('Selected period details'),
                   content: Text(
-                    'Period: $_period\nCalories: $calories / ${widget.goals.calories} kcal\nRemaining: ${(widget.goals.calories - calories).clamp(0, widget.goals.calories)} kcal\nProtein: $protein / ${widget.goals.protein} g\nCarbohydrates: $carbs / ${widget.goals.carbs} g\nFat: $fat / ${widget.goals.fat} g\nWater total: ${widget.waterMl} ml',
+                    'Period: $_period\nCalories: $calories / ${widget.goals.calories} kcal\nRemaining: ${(widget.goals.calories - calories).clamp(0, widget.goals.calories)} kcal\nProtein: $protein / ${widget.goals.protein} g\nCarbohydrates: $carbs / ${widget.goals.carbs} g\nFat: $fat / ${widget.goals.fat} g\nWater total: ${widget.waterMl} ml${widget.waterAdjustmentMl == 0 ? '' : '\nUnitemized water adjustment: ${widget.waterAdjustmentMl} ml'}',
                   ),
                   actions: [
                     TextButton(
@@ -352,10 +373,24 @@ class _ProgressTabState extends State<_ProgressTab> {
         const SizedBox(height: 12),
         _SimpleInfoCard(
           icon: Icons.water_drop_outlined,
-          title: 'Water today',
+          title: DateUtils.isSameDay(widget.selectedDate, DateTime.now())
+              ? 'Water today'
+              : 'Water on selected day',
           value: '${widget.waterMl} ml',
           color: AppColors.blue,
         ),
+        if (widget.waterAdjustmentMl != 0) ...[
+          const SizedBox(height: 4),
+          Text(
+            'Includes unitemized adjustment: '
+            '${widget.waterAdjustmentMl > 0 ? '+' : ''}'
+            '${widget.waterAdjustmentMl} ml',
+            style: const TextStyle(
+              color: Color(0xFF78869A),
+              fontSize: 11,
+            ),
+          ),
+        ],
         const SizedBox(height: 8),
         Wrap(
           spacing: 8,
@@ -386,7 +421,7 @@ class _ProgressTabState extends State<_ProgressTab> {
             child: Text(
               widget.waterMl == 0
                   ? 'No water entries recorded yet.'
-                  : 'Saved total: ${widget.waterMl} ml. Previous item-level records were not stored.',
+                  : 'Saved daily total: ${widget.waterMl} ml. No individual entries are available for this date.',
               style: const TextStyle(color: Color(0xFF78869A), fontSize: 11),
             ),
           )
@@ -461,9 +496,9 @@ class _ProgressTabState extends State<_ProgressTab> {
                         Icons.monitor_weight_outlined,
                         color: AppColors.teal,
                       ),
-                      title: Text('${record['weight_kg']} kg'),
+                      title: Text(_formatWeight(record['weight_kg'])),
                       subtitle: Text(
-                        '${record['height_cm'] ?? 'Height not recorded'} cm · ${record['measured_at']}',
+                        '${_formatHeight(record['height_cm'])} · ${record['measured_at']}',
                       ),
                       onTap: () => _addMeasurement(record),
                     ),
@@ -497,9 +532,9 @@ class _ProgressTabState extends State<_ProgressTab> {
                     children: records
                         .map(
                           (record) => ListTile(
-                            title: Text('${record['weight_kg']} kg'),
+                            title: Text(_formatWeight(record['weight_kg'])),
                             subtitle: Text(
-                              '${record['height_cm'] ?? 'Height not recorded'} cm · ${record['measured_at']}',
+                              '${_formatHeight(record['height_cm'])} · ${record['measured_at']}',
                             ),
                             onTap: () => Navigator.pop(dialogContext, record),
                             trailing: IconButton(
@@ -541,7 +576,8 @@ class _ProgressTabState extends State<_ProgressTab> {
   Future<void> _addMeasurement([Map<String, dynamic>? existing]) async {
     final values = await showDialog<(double, double?)>(
       context: context,
-      builder: (_) => _MeasurementDialog(measurement: existing),
+      builder: (_) =>
+          _MeasurementDialog(measurement: existing, imperial: _imperial),
     );
     if (values == null) return;
     try {
@@ -577,9 +613,10 @@ class _ProgressTabState extends State<_ProgressTab> {
 }
 
 class _MeasurementDialog extends StatefulWidget {
-  const _MeasurementDialog({this.measurement});
+  const _MeasurementDialog({this.measurement, required this.imperial});
 
   final Map<String, dynamic>? measurement;
+  final bool imperial;
 
   @override
   State<_MeasurementDialog> createState() => _MeasurementDialogState();
@@ -587,12 +624,22 @@ class _MeasurementDialog extends StatefulWidget {
 
 class _MeasurementDialogState extends State<_MeasurementDialog> {
   late final _weight = TextEditingController(
-    text: '${widget.measurement?['weight_kg'] ?? ''}',
+    text: _initialValue(widget.measurement?['weight_kg'], weightToDisplayUnits),
   );
   late final _height = TextEditingController(
-    text: '${widget.measurement?['height_cm'] ?? ''}',
+    text: _initialValue(widget.measurement?['height_cm'], heightToDisplayUnits),
   );
   String? _error;
+
+  String _initialValue(
+    Object? rawValue,
+    double Function(double, {required bool imperial}) convert,
+  ) {
+    final value = double.tryParse('$rawValue');
+    return value == null
+        ? ''
+        : convert(value, imperial: widget.imperial).toStringAsFixed(1);
+  }
 
   @override
   void dispose() {
@@ -608,10 +655,19 @@ class _MeasurementDialogState extends State<_MeasurementDialog> {
     if (weight == null ||
         weight <= 0 ||
         (heightText.isNotEmpty && (height == null || height <= 0))) {
-      setState(() => _error = 'Enter a valid weight and optional height.');
+      setState(() {
+        _error = widget.imperial
+            ? 'Enter a valid weight in lb and optional height in inches.'
+            : 'Enter a valid weight and optional height.';
+      });
       return;
     }
-    Navigator.pop(context, (weight, height));
+    Navigator.pop(context, (
+      weightToKilograms(weight, imperial: widget.imperial),
+      height == null
+          ? null
+          : heightToCentimeters(height, imperial: widget.imperial),
+    ));
   }
 
   @override
@@ -625,13 +681,19 @@ class _MeasurementDialogState extends State<_MeasurementDialog> {
         TextField(
           controller: _weight,
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: const InputDecoration(labelText: 'Weight (kg)'),
+          decoration: InputDecoration(
+            labelText: widget.imperial ? 'Weight (lb)' : 'Weight (kg)',
+          ),
         ),
         const SizedBox(height: 9),
         TextField(
           controller: _height,
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: const InputDecoration(labelText: 'Height (cm, optional)'),
+          decoration: InputDecoration(
+            labelText: widget.imperial
+                ? 'Height (in, optional)'
+                : 'Height (cm, optional)',
+          ),
         ),
         if (_error != null) ...[
           const SizedBox(height: 8),

@@ -8,6 +8,7 @@ import '../models/meal_record.dart';
 import '../models/nutrition_goals.dart';
 import '../services/nutrimate_api.dart';
 import '../utils/app_colors.dart';
+import '../utils/measurement_units.dart';
 
 part 'user_workspace_navigation.dart';
 part 'user_workspace_meals.dart';
@@ -22,6 +23,7 @@ class UserWorkspaceScreen extends StatefulWidget {
     required this.api,
     required this.meals,
     required this.waterMl,
+    required this.waterAdjustmentMl,
     required this.onAddMeal,
     required this.onUpdateMeal,
     required this.onDeleteMeal,
@@ -35,6 +37,7 @@ class UserWorkspaceScreen extends StatefulWidget {
   final NutriMateApi api;
   final List<MealRecord> meals;
   final int waterMl;
+  final int waterAdjustmentMl;
   final Future<void> Function(MealRecord) onAddMeal;
   final Future<void> Function(String, MealRecord) onUpdateMeal;
   final Future<void> Function(MealRecord) onDeleteMeal;
@@ -53,6 +56,8 @@ class _UserWorkspaceScreenState extends State<UserWorkspaceScreen> {
   final Set<String> _readNotifications = {};
   final Set<String> _dismissedNotifications = {};
   final List<_WaterLogEntry> _waterEntries = [];
+  final Map<String, int> _waterTotalsByDate = {};
+  final Map<String, int> _waterAdjustmentsByDate = {};
 
   @override
   void initState() {
@@ -70,6 +75,9 @@ class _UserWorkspaceScreenState extends State<UserWorkspaceScreen> {
               const [])
           .whereType<String>(),
     );
+    final todayKey = _waterDateKey(DateTime.now());
+    _waterTotalsByDate[todayKey] = widget.waterMl;
+    _waterAdjustmentsByDate[todayKey] = widget.waterAdjustmentMl;
     _loadWaterEntries();
   }
 
@@ -87,10 +95,32 @@ class _UserWorkspaceScreenState extends State<UserWorkspaceScreen> {
     }
   }
 
+  int _waterForDate(DateTime date) {
+    if (DateUtils.isSameDay(date, DateTime.now())) return widget.waterMl;
+    final savedTotal = _waterTotalsByDate[_waterDateKey(date)];
+    if (savedTotal != null) return savedTotal;
+    return _waterEntries
+        .where((entry) => DateUtils.isSameDay(entry.recordedAt.toLocal(), date))
+        .fold<int>(0, (total, entry) => total + entry.amount);
+  }
+
+  int _waterAdjustmentForDate(DateTime date) =>
+      DateUtils.isSameDay(date, DateTime.now())
+      ? widget.waterAdjustmentMl
+      : _waterAdjustmentsByDate[_waterDateKey(date)] ?? 0;
+
+  String _waterDateKey(DateTime date) =>
+      '${date.year.toString().padLeft(4, '0')}-'
+      '${date.month.toString().padLeft(2, '0')}-'
+      '${date.day.toString().padLeft(2, '0')}';
+
   @override
   Widget build(BuildContext context) {
     final selectedMeals = widget.meals
-        .where((meal) => DateUtils.isSameDay(meal.createdAt, _selectedDate))
+        .where(
+          (meal) =>
+              DateUtils.isSameDay(meal.createdAt.toLocal(), _selectedDate),
+        )
         .toList();
     final pages = [
       _HomeTab(
@@ -98,7 +128,8 @@ class _UserWorkspaceScreenState extends State<UserWorkspaceScreen> {
         goals: _goals,
         meals: selectedMeals,
         allMeals: widget.meals,
-        waterMl: widget.waterMl,
+        waterMl: _waterForDate(_selectedDate),
+        waterAdjustmentMl: _waterAdjustmentForDate(_selectedDate),
         selectedDate: _selectedDate,
         onSelectDate: _selectDate,
         onAddMeal: _showAddMeal,
@@ -120,8 +151,10 @@ class _UserWorkspaceScreenState extends State<UserWorkspaceScreen> {
         api: widget.api,
         meals: selectedMeals,
         allMeals: widget.meals,
-        waterMl: widget.waterMl,
+        waterMl: _waterForDate(_selectedDate),
+        waterAdjustmentMl: _waterAdjustmentForDate(_selectedDate),
         goals: _goals,
+        units: widget.account.preferences['units'] as String? ?? 'Metric',
         selectedDate: _selectedDate,
         waterEntries: _waterEntries,
         onSelectDate: _selectDate,
@@ -293,9 +326,9 @@ class _UserWorkspaceScreenState extends State<UserWorkspaceScreen> {
         ),
       );
       if (meals != null && meals.isNotEmpty) {
-        setState(
-          () => _selectedDate = DateUtils.dateOnly(meals.first.createdAt),
-        );
+        final selectedDate = DateUtils.dateOnly(meals.first.createdAt);
+        setState(() => _selectedDate = selectedDate);
+        await _loadDailyWater(selectedDate);
         for (final meal in meals) {
           await _saveMeal(meal);
         }
@@ -326,9 +359,9 @@ class _UserWorkspaceScreenState extends State<UserWorkspaceScreen> {
       );
       if (updatedMeals == null || updatedMeals.isEmpty) return;
       await widget.onUpdateMeal(meal.id, updatedMeals.first);
-      setState(
-        () => _selectedDate = DateUtils.dateOnly(updatedMeals.first.createdAt),
-      );
+      final selectedDate = DateUtils.dateOnly(updatedMeals.first.createdAt);
+      setState(() => _selectedDate = selectedDate);
+      await _loadDailyWater(selectedDate);
       for (final updated in updatedMeals.skip(1)) {
         await _saveMeal(updated);
       }
@@ -483,16 +516,55 @@ class _UserWorkspaceScreenState extends State<UserWorkspaceScreen> {
       firstDate: DateTime(2000),
       lastDate: DateTime.now(),
     );
-    if (date != null) setState(() => _selectedDate = DateUtils.dateOnly(date));
+    if (date != null) {
+      final selectedDate = DateUtils.dateOnly(date);
+      setState(() => _selectedDate = selectedDate);
+      await _loadDailyWater(selectedDate);
+    }
+  }
+
+  Future<void> _loadDailyWater(DateTime date) async {
+    try {
+      final water = await widget.api.dailyWater(date);
+      if (!mounted) return;
+      setState(() {
+        final key = _waterDateKey(date);
+        _waterTotalsByDate[key] = water['amount_ml'] as int? ?? 0;
+        _waterAdjustmentsByDate[key] =
+            water['manual_adjustment_ml'] as int? ?? 0;
+      });
+    } on ApiException catch (error) {
+      if (mounted) _showMessage(error.message);
+    }
   }
 
   Future<void> _addWaterEntry(int amount) async {
     if (amount <= 0) return;
     try {
-      final saved = await widget.api.createWaterEntry(amount);
+      final now = DateTime.now();
+      var recordedAt = now;
+      if (!DateUtils.isSameDay(_selectedDate, now)) {
+        final time = await showTimePicker(
+          context: context,
+          initialTime: TimeOfDay.fromDateTime(now),
+        );
+        if (time == null || !mounted) return;
+        recordedAt = DateTime(
+          _selectedDate.year,
+          _selectedDate.month,
+          _selectedDate.day,
+          time.hour,
+          time.minute,
+        );
+      }
+      final saved = await widget.api.createWaterEntry(
+        amount,
+        recordedAt: recordedAt,
+      );
       if (mounted) {
         setState(() => _waterEntries.insert(0, _WaterLogEntry.fromJson(saved)));
       }
+      await _loadDailyWater(_selectedDate);
       await widget.onRefresh();
     } on ApiException catch (error) {
       if (mounted) _showMessage(error.message);
@@ -511,6 +583,7 @@ class _UserWorkspaceScreenState extends State<UserWorkspaceScreen> {
       if (mounted) {
         setState(() => _waterEntries[index] = _WaterLogEntry.fromJson(saved));
       }
+      await _loadDailyWater(_selectedDate);
       await widget.onRefresh();
     } on ApiException catch (error) {
       if (mounted) _showMessage(error.message);
@@ -523,6 +596,7 @@ class _UserWorkspaceScreenState extends State<UserWorkspaceScreen> {
     try {
       await widget.api.deleteWaterEntry(int.parse(entry.id));
       if (mounted) setState(() => _waterEntries.removeAt(index));
+      await _loadDailyWater(_selectedDate);
       await widget.onRefresh();
     } on ApiException catch (error) {
       if (mounted) _showMessage(error.message);

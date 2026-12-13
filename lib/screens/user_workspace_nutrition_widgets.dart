@@ -186,10 +186,12 @@ class _DashboardMacroBar extends StatelessWidget {
 class _WaterCard extends StatelessWidget {
   const _WaterCard({
     required this.waterMl,
+    required this.waterAdjustmentMl,
     required this.onAddWater,
     required this.onOpenHistory,
   });
   final int waterMl;
+  final int waterAdjustmentMl;
   final ValueChanged<int> onAddWater;
   final VoidCallback onOpenHistory;
 
@@ -248,6 +250,15 @@ class _WaterCard extends StatelessWidget {
             fontWeight: FontWeight.w800,
           ),
         ),
+        if (waterAdjustmentMl != 0)
+          Text(
+            'Includes adjustment: '
+            '${waterAdjustmentMl > 0 ? '+' : ''}$waterAdjustmentMl ml',
+            style: const TextStyle(
+              color: Color(0xFF78869A),
+              fontSize: 10,
+            ),
+          ),
         const SizedBox(height: 7),
         SizedBox(
           width: double.infinity,

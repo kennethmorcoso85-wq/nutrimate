@@ -7,6 +7,7 @@ import 'screens/auth_flow_screen.dart';
 import 'screens/user_workspace_screen.dart';
 import 'services/nutrimate_api.dart';
 import 'utils/app_colors.dart';
+import 'widgets/brand_splash_screen.dart';
 
 class NutriMateApp extends StatefulWidget {
   const NutriMateApp({super.key, this.api});
@@ -22,6 +23,7 @@ class _NutriMateAppState extends State<NutriMateApp> {
   LocalAccount? _activeAccount;
   List<MealRecord> _meals = [];
   int _waterMl = 0;
+  int _waterAdjustmentMl = 0;
   bool _ready = false;
   String? _startupError;
 
@@ -57,8 +59,10 @@ class _NutriMateAppState extends State<NutriMateApp> {
       _waterMl = 0;
       return;
     }
-    _meals = await _api.meals();
-    _waterMl = await _api.todayWater();
+    final (meals, water) = await (_api.meals(), _api.todayWaterDetails()).wait;
+    _meals = meals;
+    _waterMl = water['amount_ml'] as int? ?? 0;
+    _waterAdjustmentMl = water['manual_adjustment_ml'] as int? ?? 0;
   }
 
   Future<void> _onAccountOpened(LocalAccount account) async {
@@ -107,18 +111,61 @@ class _NutriMateAppState extends State<NutriMateApp> {
   Future<void> _refreshUserData() async {
     final account = _activeAccount;
     if (account == null || account.isAdmin) return;
-    final meals = await _api.meals();
-    final waterMl = await _api.todayWater();
+    final (meals, water) = await (_api.meals(), _api.todayWaterDetails()).wait;
     if (mounted) {
       setState(() {
         _meals = meals;
-        _waterMl = waterMl;
+        _waterMl = water['amount_ml'] as int? ?? 0;
+        _waterAdjustmentMl = water['manual_adjustment_ml'] as int? ?? 0;
       });
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final Widget home;
+    if (!_ready) {
+      home = const BrandSplashScreen(key: ValueKey('startup-loading'));
+    } else if (_startupError != null) {
+      home = BrandSplashScreen(
+        key: const ValueKey('startup-error'),
+        error: _startupError,
+        onRetry: () => setState(() {
+          _ready = false;
+          _startupError = null;
+          _initialize();
+        }),
+      );
+    } else if (_activeAccount == null) {
+      home = AuthFlowScreen(
+        key: const ValueKey('authentication'),
+        api: _api,
+        onAccountOpened: _onAccountOpened,
+      );
+    } else if (_activeAccount!.isAdmin) {
+      home = AdminWorkspaceScreen(
+        key: const ValueKey('admin-workspace'),
+        account: _activeAccount!,
+        api: _api,
+        onLogout: _onLogout,
+      );
+    } else {
+      home = UserWorkspaceScreen(
+        key: const ValueKey('user-workspace'),
+        account: _activeAccount!,
+        api: _api,
+        meals: _meals,
+        waterMl: _waterMl,
+        waterAdjustmentMl: _waterAdjustmentMl,
+        onAddMeal: _addMeal,
+        onUpdateMeal: _updateMeal,
+        onDeleteMeal: _removeMeal,
+        onRefresh: _refreshUserData,
+        onLogout: _onLogout,
+        onAccountUpdated: _onAccountUpdated,
+      );
+    }
+
     return MaterialApp(
       title: 'NutriMate',
       debugShowCheckedModeBanner: false,
@@ -150,53 +197,14 @@ class _NutriMateAppState extends State<NutriMateApp> {
           ),
         ),
       ),
-      home: !_ready
-          ? const Scaffold(body: Center(child: CircularProgressIndicator()))
-          : _startupError != null
-          ? Scaffold(
-              body: Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(Icons.cloud_off_outlined, size: 42),
-                      const SizedBox(height: 12),
-                      Text(_startupError!, textAlign: TextAlign.center),
-                      const SizedBox(height: 12),
-                      FilledButton(
-                        onPressed: () => setState(() {
-                          _ready = false;
-                          _startupError = null;
-                          _initialize();
-                        }),
-                        child: const Text('Retry connection'),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            )
-          : _activeAccount == null
-          ? AuthFlowScreen(api: _api, onAccountOpened: _onAccountOpened)
-          : _activeAccount!.isAdmin
-          ? AdminWorkspaceScreen(
-              account: _activeAccount!,
-              api: _api,
-              onLogout: _onLogout,
-            )
-          : UserWorkspaceScreen(
-              account: _activeAccount!,
-              api: _api,
-              meals: _meals,
-              waterMl: _waterMl,
-              onAddMeal: _addMeal,
-              onUpdateMeal: _updateMeal,
-              onDeleteMeal: _removeMeal,
-              onRefresh: _refreshUserData,
-              onLogout: _onLogout,
-              onAccountUpdated: _onAccountUpdated,
-            ),
+      home: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 350),
+        switchInCurve: Curves.easeOutCubic,
+        switchOutCurve: Curves.easeInCubic,
+        transitionBuilder: (child, animation) =>
+            FadeTransition(opacity: animation, child: child),
+        child: home,
+      ),
     );
   }
 }

@@ -148,6 +148,7 @@ class _HomeTab extends StatelessWidget {
     required this.meals,
     required this.allMeals,
     required this.waterMl,
+    required this.waterAdjustmentMl,
     required this.selectedDate,
     required this.onSelectDate,
     required this.onAddMeal,
@@ -161,6 +162,7 @@ class _HomeTab extends StatelessWidget {
   final List<MealRecord> meals;
   final List<MealRecord> allMeals;
   final int waterMl;
+  final int waterAdjustmentMl;
   final DateTime selectedDate;
   final VoidCallback onSelectDate;
   final VoidCallback onAddMeal;
@@ -192,6 +194,7 @@ class _HomeTab extends StatelessWidget {
             Expanded(
               child: _WaterCard(
                 waterMl: waterMl,
+                waterAdjustmentMl: waterAdjustmentMl,
                 onAddWater: onAddWater,
                 onOpenHistory: onGoToProgress,
               ),

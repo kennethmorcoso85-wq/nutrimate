@@ -15,9 +15,11 @@ In PowerShell:
 
 ```powershell
 cd backend
+$env:DJANGO_DEBUG = "true"
+$env:DJANGO_SECRET_KEY = [guid]::NewGuid().ToString()
 py -3.13 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+pip install -r requirements.lock
 python manage.py migrate
 python manage.py createsuperuser --email nutrimate@admin.com --name "NutriMate Administrator"
 python manage.py runserver 0.0.0.0:8000
@@ -27,8 +29,10 @@ The API defaults to `http://10.0.2.2:8000/api/v1/` for the Android emulator
 and `http://127.0.0.1:8000/api/v1/` for Windows desktop, web, and iOS simulator.
 For a physical Android phone on the same Wi-Fi, use the computer's LAN IP for
 the Flutter API base URL and allow that IP in `DJANGO_ALLOWED_HOSTS` as
-described in [backend/README.md](./backend/README.md). For other devices or
-hosts, pass the API base URL when starting Flutter:
+described in [backend/README.md](./backend/README.md). The HTTP LAN URL is for
+local development only; never send credentials over an untrusted network. For
+production, use an HTTPS API URL. For other devices or hosts, pass the API base
+URL when starting Flutter:
 
 ```powershell
 flutter run --dart-define=NUTRIMATE_API_BASE_URL=http://YOUR_COMPUTER_LAN_IP:8000/api/v1/
@@ -50,12 +54,12 @@ measurements through the API.
 
 SQLite and the development server are for local development only. Set secure
 deployment settings and use a production database before release. JWT tokens
-are currently stored in app preferences; use platform-secure token storage for
-a production mobile deployment. Change the supplied local admin password
-before exposing the backend beyond local development. Email verification and
-password recovery require SMTP settings; without SMTP, development codes are
-printed in the backend console. Announcements are delivered in the in-app feed,
-not by push notifications. Food lookup supports a manually entered barcode but
-does not scan with the camera; photo recognition and a React web client are not
+are stored using platform-secure storage; legacy preference-stored tokens are
+migrated on startup. Production API requests require HTTPS. Release APK/AAB
+artifacts are not signed with the debug key. Email verification and password
+recovery require SMTP settings; without SMTP, development codes are printed in
+the backend console. Announcements are delivered in the in-app feed, not by
+push notifications. Food lookup supports a manually entered barcode but does
+not scan with the camera; photo recognition and a React web client are not
 included. Food nutrition values require a verified source and are not medical
 guidance.

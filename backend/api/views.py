@@ -1,19 +1,26 @@
 import hashlib
+import hmac
 import secrets
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from smtplib import SMTPException
 
 from django.conf import settings
 from django.contrib.auth.password_validation import validate_password
 from django.core.mail import send_mail
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Q, Sum
 from django.db.models.deletion import ProtectedError
 from django.utils import timezone
 from rest_framework import generics, mixins, permissions, status, viewsets
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
+from rest_framework_simplejwt.token_blacklist.models import (
+    BlacklistedToken,
+    OutstandingToken,
+)
+from rest_framework_simplejwt.views import TokenObtainPairView
 
 from .models import (
     Announcement,
@@ -32,6 +39,7 @@ from .models import (
 from .permissions import IsAdminRole
 from .serializers import (
     AnnouncementSerializer,
+    AdminUserSerializer,
     AuditEventSerializer,
     BodyMeasurementSerializer,
     ChangePasswordSerializer,
@@ -64,15 +72,24 @@ def record_audit(actor, action, target="", details=None):
     )
 
 
+def _email_code_digest(code):
+    return hmac.new(
+        settings.SECRET_KEY.encode(),
+        code.encode(),
+        hashlib.sha256,
+    ).hexdigest()
+
+
 def _create_email_code(user, purpose):
     code = f"{secrets.randbelow(1_000_000):06d}"
-    EmailActionCode.objects.filter(user=user, purpose=purpose).delete()
-    EmailActionCode.objects.create(
-        user=user,
-        purpose=purpose,
-        code_hash=hashlib.sha256(code.encode()).hexdigest(),
-        expires_at=timezone.now() + timedelta(minutes=15),
-    )
+    with transaction.atomic():
+        EmailActionCode.objects.filter(user=user, purpose=purpose).delete()
+        EmailActionCode.objects.create(
+            user=user,
+            purpose=purpose,
+            code_hash=_email_code_digest(code),
+            expires_at=timezone.now() + timedelta(minutes=15),
+        )
     return code
 
 
@@ -91,16 +108,51 @@ def _send_email_code(user, purpose, code):
 
 
 def _consume_email_code(user, purpose, code):
-    code_hash = hashlib.sha256(code.encode()).hexdigest()
-    challenge = EmailActionCode.objects.filter(
-        user=user,
-        purpose=purpose,
-        code_hash=code_hash,
-        expires_at__gt=timezone.now(),
-    ).first()
-    if challenge is None:
+    code_hash = _email_code_digest(code)
+    invalid = False
+    with transaction.atomic():
+        challenge = (
+            EmailActionCode.objects.select_for_update()
+            .filter(
+                user=user,
+                purpose=purpose,
+                expires_at__gt=timezone.now(),
+            )
+            .first()
+        )
+        if challenge is None:
+            invalid = True
+        elif not hmac.compare_digest(challenge.code_hash, code_hash):
+            challenge.failed_attempts += 1
+            if challenge.failed_attempts >= 5:
+                challenge.delete()
+            else:
+                challenge.save(update_fields=["failed_attempts"])
+            invalid = True
+        else:
+            challenge.delete()
+    if invalid:
         raise ValidationError({"code": "The code is invalid or has expired."})
-    challenge.delete()
+
+
+def _revoke_user_tokens(user):
+    for token in OutstandingToken.objects.filter(user=user).iterator():
+        BlacklistedToken.objects.get_or_create(token=token)
+
+
+def _water_entry_total(user, day):
+    day_start = timezone.make_aware(datetime.combine(day, time.min))
+    next_day_start = timezone.make_aware(
+        datetime.combine(day + timedelta(days=1), time.min)
+    )
+    return (
+        WaterLogEntry.objects.filter(
+            user=user,
+            recorded_at__gte=day_start,
+            recorded_at__lt=next_day_start,
+        ).aggregate(total=Sum("amount_ml"))["total"]
+        or 0
+    )
 
 
 class HealthView(APIView):
@@ -113,6 +165,13 @@ class HealthView(APIView):
 class RegisterView(generics.CreateAPIView):
     serializer_class = RegistrationSerializer
     permission_classes = [permissions.AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "registration"
+
+
+class LoginView(TokenObtainPairView):
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "login"
 
 
 class AdminCreateUserView(generics.CreateAPIView):
@@ -174,9 +233,11 @@ class ChangePasswordView(APIView):
         serializer.is_valid(raise_exception=True)
         if not request.user.check_password(serializer.validated_data["current_password"]):
             raise ValidationError({"current_password": "The current password is incorrect."})
-        request.user.set_password(serializer.validated_data["new_password"])
-        request.user.save(update_fields=["password"])
-        record_audit(request.user, "account.password_changed", request.user.email)
+        with transaction.atomic():
+            request.user.set_password(serializer.validated_data["new_password"])
+            request.user.save(update_fields=["password"])
+            _revoke_user_tokens(request.user)
+            record_audit(request.user, "account.password_changed", request.user.email)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -199,6 +260,9 @@ class DeleteAccountView(APIView):
 
 
 class RequestEmailVerificationView(APIView):
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "email_verification_request"
+
     def post(self, request):
         user = request.user
         if user.is_email_verified:
@@ -230,6 +294,8 @@ class ConfirmEmailVerificationView(APIView):
 
 class RequestPasswordResetView(APIView):
     permission_classes = [permissions.AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "password_reset_request"
 
     def post(self, request):
         email = request.data.get("email", "")
@@ -246,6 +312,8 @@ class RequestPasswordResetView(APIView):
 
 class ConfirmPasswordResetView(APIView):
     permission_classes = [permissions.AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "password_reset_confirm"
 
     def post(self, request):
         serializer = PasswordResetSerializer(data=request.data)
@@ -261,9 +329,11 @@ class ConfirmPasswordResetView(APIView):
             EmailActionCode.Purpose.RESET_PASSWORD,
             serializer.validated_data["code"],
         )
-        user.set_password(serializer.validated_data["new_password"])
-        user.save(update_fields=["password"])
-        record_audit(user, "account.password_reset", user.email)
+        with transaction.atomic():
+            user.set_password(serializer.validated_data["new_password"])
+            user.save(update_fields=["password"])
+            _revoke_user_tokens(user)
+            record_audit(user, "account.password_reset", user.email)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -445,7 +515,7 @@ class AdminUserViewSet(
     mixins.UpdateModelMixin,
     viewsets.GenericViewSet,
 ):
-    serializer_class = UserSerializer
+    serializer_class = AdminUserSerializer
     permission_classes = [IsAdminRole]
     queryset = User.objects.all().order_by("-date_joined")
     lookup_field = "pk"
@@ -587,8 +657,35 @@ class TodayWaterView(APIView):
         )
         serializer = DailyWaterSerializer(water, data=request.data)
         serializer.is_valid(raise_exception=True)
-        serializer.save()
+        water.amount_ml = serializer.validated_data["amount_ml"]
+        water.manual_adjustment_ml = (
+            water.amount_ml - _water_entry_total(request.user, water.date)
+        )
+        water.save(update_fields=["amount_ml", "manual_adjustment_ml", "updated_at"])
         return Response(serializer.data)
+
+
+class DailyWaterView(APIView):
+    def get(self, request):
+        raw_date = request.query_params.get("date", "")
+        try:
+            target_date = date.fromisoformat(raw_date)
+        except ValueError as error:
+            raise ValidationError({"date": "Enter a valid date in YYYY-MM-DD format."}) from error
+        water = DailyWater.objects.filter(
+            user=request.user,
+            date=target_date,
+        ).first()
+        if water is None:
+            return Response(
+                {
+                    "date": target_date,
+                    "amount_ml": 0,
+                    "manual_adjustment_ml": 0,
+                    "updated_at": None,
+                }
+            )
+        return Response(DailyWaterSerializer(water).data)
 
 
 class WaterLogEntryViewSet(viewsets.ModelViewSet):
@@ -628,26 +725,67 @@ class WaterLogEntryViewSet(viewsets.ModelViewSet):
             )
             if old_day == new_day:
                 total = old_water.amount_ml - old_amount + new_amount
+                entry_total = (
+                    _water_entry_total(self.request.user, old_day)
+                    - old_amount
+                    + new_amount
+                )
                 if total > 15000:
                     raise ValidationError(
                         {"amount_ml": "Daily water amount cannot exceed 15000 ml."}
                     )
+                serializer.save()
+                if total < 0:
+                    old_water.manual_adjustment_ml = -entry_total
+                    total = 0
                 old_water.amount_ml = total
-                old_water.save(update_fields=["amount_ml", "updated_at"])
+                old_water.save(
+                    update_fields=[
+                        "amount_ml",
+                        "manual_adjustment_ml",
+                        "updated_at",
+                    ]
+                )
             else:
                 new_water, _ = DailyWater.objects.select_for_update().get_or_create(
                     user=self.request.user,
                     date=new_day,
                 )
-                if new_water.amount_ml + new_amount > 15000:
+                new_total = new_water.amount_ml + new_amount
+                if new_total > 15000:
                     raise ValidationError(
                         {"amount_ml": "Daily water amount cannot exceed 15000 ml."}
                     )
-                old_water.amount_ml = max(0, old_water.amount_ml - old_amount)
-                old_water.save(update_fields=["amount_ml", "updated_at"])
-                new_water.amount_ml += new_amount
-                new_water.save(update_fields=["amount_ml", "updated_at"])
-            serializer.save()
+                old_total = old_water.amount_ml - old_amount
+                old_entry_total = (
+                    _water_entry_total(self.request.user, old_day) - old_amount
+                )
+                new_entry_total = (
+                    _water_entry_total(self.request.user, new_day) + new_amount
+                )
+                serializer.save()
+                if old_total < 0:
+                    old_water.manual_adjustment_ml = -old_entry_total
+                    old_total = 0
+                if new_total < 0:
+                    new_water.manual_adjustment_ml = -new_entry_total
+                    new_total = 0
+                old_water.amount_ml = old_total
+                old_water.save(
+                    update_fields=[
+                        "amount_ml",
+                        "manual_adjustment_ml",
+                        "updated_at",
+                    ]
+                )
+                new_water.amount_ml = new_total
+                new_water.save(
+                    update_fields=[
+                        "amount_ml",
+                        "manual_adjustment_ml",
+                        "updated_at",
+                    ]
+                )
 
     def perform_destroy(self, instance):
         day = timezone.localdate(instance.recorded_at)
@@ -656,9 +794,22 @@ class WaterLogEntryViewSet(viewsets.ModelViewSet):
                 user=self.request.user,
                 date=day,
             )
-            water.amount_ml = max(0, water.amount_ml - instance.amount_ml)
-            water.save(update_fields=["amount_ml", "updated_at"])
+            total = water.amount_ml - instance.amount_ml
             instance.delete()
+            if total < 0:
+                water.manual_adjustment_ml = -_water_entry_total(
+                    self.request.user,
+                    day,
+                )
+                total = 0
+            water.amount_ml = total
+            water.save(
+                update_fields=[
+                    "amount_ml",
+                    "manual_adjustment_ml",
+                    "updated_at",
+                ]
+            )
 
 
 class BodyMeasurementViewSet(viewsets.ModelViewSet):

@@ -185,7 +185,17 @@ class _AddMealSheetState extends State<_AddMealSheet> {
   void initState() {
     super.initState();
     final meal = widget.initialMeal;
-    _entryDate = DateUtils.dateOnly(meal?.createdAt ?? widget.date);
+    final initialDate = meal?.createdAt.toLocal() ?? widget.date;
+    final now = DateTime.now();
+    final isToday = DateUtils.isSameDay(initialDate, now);
+    _entryDate = DateTime(
+      initialDate.year,
+      initialDate.month,
+      initialDate.day,
+      meal?.createdAt.toLocal().hour ?? (isToday ? now.hour : 12),
+      meal?.createdAt.toLocal().minute ?? (isToday ? now.minute : 0),
+      meal?.createdAt.toLocal().second ?? 0,
+    );
     if (meal == null) return;
     _name.text = meal.name;
     _category = meal.category;
@@ -359,7 +369,34 @@ class _AddMealSheetState extends State<_AddMealSheet> {
       lastDate: DateTime.now(),
     );
     if (selected != null) {
-      setState(() => _entryDate = DateUtils.dateOnly(selected));
+      setState(
+        () => _entryDate = DateTime(
+          selected.year,
+          selected.month,
+          selected.day,
+          _entryDate.hour,
+          _entryDate.minute,
+          _entryDate.second,
+        ),
+      );
+    }
+  }
+
+  Future<void> _selectEntryTime() async {
+    final selected = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.fromDateTime(_entryDate),
+    );
+    if (selected != null) {
+      setState(
+        () => _entryDate = DateTime(
+          _entryDate.year,
+          _entryDate.month,
+          _entryDate.day,
+          selected.hour,
+          selected.minute,
+        ),
+      );
     }
   }
 
@@ -405,12 +442,24 @@ class _AddMealSheetState extends State<_AddMealSheet> {
                 ),
               ),
               const SizedBox(height: 7),
-              TextButton.icon(
-                onPressed: _selectEntryDate,
-                icon: const Icon(Icons.calendar_today_outlined, size: 16),
-                label: Text(
-                  'Change date · ${_entryDate.year}-${_entryDate.month.toString().padLeft(2, '0')}-${_entryDate.day.toString().padLeft(2, '0')}',
-                ),
+              Wrap(
+                spacing: 8,
+                children: [
+                  TextButton.icon(
+                    onPressed: _selectEntryDate,
+                    icon: const Icon(Icons.calendar_today_outlined, size: 16),
+                    label: Text(
+                      '${_entryDate.year}-${_entryDate.month.toString().padLeft(2, '0')}-${_entryDate.day.toString().padLeft(2, '0')}',
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: _selectEntryTime,
+                    icon: const Icon(Icons.access_time, size: 16),
+                    label: Text(
+                      TimeOfDay.fromDateTime(_entryDate).format(context),
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 7),
               Row(

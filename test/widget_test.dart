@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -15,6 +16,7 @@ late Map<int, String> _passwords;
 late List<Map<String, dynamic>> _meals;
 late List<Map<String, dynamic>> _categories;
 late List<Map<String, dynamic>> _foods;
+late List<Map<String, dynamic>> _waterEntries;
 late Map<int, int> _water;
 Map<String, dynamic>? _currentAccount;
 int _nextId = 10;
@@ -67,6 +69,14 @@ Future<http.Response> _handleApi(http.Request request) async {
   if (path == 'auth/me/' && request.method == 'GET') {
     return _response(200, _currentAccount);
   }
+  if (path == 'auth/me/' && request.method == 'PATCH') {
+    _currentAccount = {...?_currentAccount, ...body};
+    final index = _accounts.indexWhere(
+      (account) => account['id'] == _currentAccount?['id'],
+    );
+    if (index >= 0) _accounts[index] = _currentAccount!;
+    return _response(200, _currentAccount);
+  }
   if (path == 'meals/' && request.method == 'GET') {
     final rows = _meals
         .where((meal) => meal['user_id'] == _currentAccount?['id'])
@@ -107,6 +117,7 @@ Future<http.Response> _handleApi(http.Request request) async {
     return _response(200, {
       'date': '2026-10-14',
       'amount_ml': _water[_currentAccount?['id']] ?? 0,
+      'manual_adjustment_ml': 0,
     });
   }
   if (path == 'water/today/' && request.method == 'PUT') {
@@ -114,7 +125,74 @@ Future<http.Response> _handleApi(http.Request request) async {
     return _response(200, {
       'date': '2026-10-14',
       'amount_ml': body['amount_ml'],
+      'manual_adjustment_ml': 0,
     });
+  }
+  if (path == 'water/daily/' && request.method == 'GET') {
+    final date = request.url.queryParameters['date'];
+    final targetDate = DateTime.parse(date!);
+    final total = _waterEntries
+        .where(
+          (entry) =>
+              entry['user_id'] == _currentAccount?['id'] &&
+              DateUtils.isSameDay(
+                DateTime.parse(entry['recorded_at'] as String).toLocal(),
+                targetDate,
+              ),
+        )
+        .fold<int>(0, (sum, entry) => sum + (entry['amount_ml'] as int));
+    return _response(200, {
+      'date': date,
+      'amount_ml': total,
+      'manual_adjustment_ml': 0,
+      'updated_at': null,
+    });
+  }
+  if (path == 'water/entries/' && request.method == 'GET') {
+    final rows = _waterEntries
+        .where((entry) => entry['user_id'] == _currentAccount?['id'])
+        .map((entry) => Map<String, dynamic>.from(entry)..remove('user_id'))
+        .toList();
+    return _response(200, rows);
+  }
+  if (path == 'water/entries/' && request.method == 'POST') {
+    final entry = {
+      ...body,
+      'id': _nextId++,
+      'user_id': _currentAccount?['id'],
+      'recorded_at':
+          body['recorded_at'] ?? DateTime.now().toUtc().toIso8601String(),
+    };
+    _waterEntries.insert(0, entry);
+    final userId = _currentAccount!['id'] as int;
+    _water[userId] = (_water[userId] ?? 0) + (body['amount_ml'] as int);
+    return _response(201, Map<String, dynamic>.from(entry)..remove('user_id'));
+  }
+  if (path.startsWith('water/entries/') && request.method == 'PATCH') {
+    final id = int.parse(path.split('/')[2]);
+    final entry = _waterEntries.firstWhere(
+      (item) => item['id'] == id && item['user_id'] == _currentAccount?['id'],
+    );
+    final userId = _currentAccount!['id'] as int;
+    _water[userId] =
+        (_water[userId] ?? 0) -
+        (entry['amount_ml'] as int) +
+        (body['amount_ml'] as int);
+    entry.addAll(body);
+    return _response(200, Map<String, dynamic>.from(entry)..remove('user_id'));
+  }
+  if (path.startsWith('water/entries/') && request.method == 'DELETE') {
+    final id = int.parse(path.split('/')[2]);
+    final entry = _waterEntries.firstWhere(
+      (item) => item['id'] == id && item['user_id'] == _currentAccount?['id'],
+    );
+    final userId = _currentAccount!['id'] as int;
+    _water[userId] = (_water[userId] ?? 0) - (entry['amount_ml'] as int);
+    _waterEntries.remove(entry);
+    return _response(204, null);
+  }
+  if (path == 'content/' && request.method == 'GET') {
+    return _response(200, const <Map<String, dynamic>>[]);
   }
   if (path == 'admin/dashboard/' && request.method == 'GET') {
     if (_currentAccount?['role'] != 'admin') {
@@ -241,6 +319,7 @@ Future<void> _createUser(WidgetTester tester) async {
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
     _accounts = [
       {
         'id': 1,
@@ -262,6 +341,7 @@ void main() {
       },
     ];
     _foods = [];
+    _waterEntries = [];
     _water = {};
     _currentAccount = null;
     _nextId = 10;
@@ -405,9 +485,9 @@ void main() {
     expect(find.text('More admin tools'), findsOneWidget);
     await tester.tap(find.text('Nutrition content').last);
     await tester.pumpAndSettle();
-    expect(find.text('Not connected yet'), findsOneWidget);
+    expect(find.text('No nutrition content yet'), findsOneWidget);
     expect(
-      find.textContaining('publishing API are not configured.'),
+      find.text('Add a record to make it available to the app.'),
       findsOneWidget,
     );
 

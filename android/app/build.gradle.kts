@@ -4,6 +4,24 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val releaseStoreFile = System.getenv("NUTRIMATE_ANDROID_KEYSTORE")?.takeIf { it.isNotBlank() }
+val releaseStorePassword = System.getenv("NUTRIMATE_ANDROID_STORE_PASSWORD")?.takeIf { it.isNotBlank() }
+val releaseKeyAlias = System.getenv("NUTRIMATE_ANDROID_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+val releaseKeyPassword = System.getenv("NUTRIMATE_ANDROID_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+val releaseSigningValues = listOf(
+    releaseStoreFile,
+    releaseStorePassword,
+    releaseKeyAlias,
+    releaseKeyPassword,
+)
+if (
+    releaseSigningValues.any { it != null } &&
+    releaseSigningValues.any { it == null }
+) {
+    throw GradleException("Provide all NUTRIMATE_ANDROID_* signing variables.")
+}
+val releaseSigningConfigured = releaseSigningValues.all { it != null }
+
 android {
     namespace = "com.example.nutrimate"
     compileSdk = flutter.compileSdkVersion
@@ -29,11 +47,22 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (releaseSigningConfigured) {
+            create("release") {
+                storeFile = file(requireNotNull(releaseStoreFile))
+                storePassword = requireNotNull(releaseStorePassword)
+                keyAlias = requireNotNull(releaseKeyAlias)
+                keyPassword = requireNotNull(releaseKeyPassword)
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            if (releaseSigningConfigured) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 }

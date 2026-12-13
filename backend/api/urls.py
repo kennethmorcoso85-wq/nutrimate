@@ -1,6 +1,6 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
-from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
+from rest_framework_simplejwt.views import TokenRefreshView
 
 from .views import (
     AdminDashboardView,
@@ -15,11 +15,13 @@ from .views import (
     ConfirmEmailVerificationView,
     ConfirmPasswordResetView,
     CurrentUserView,
+    DailyWaterView,
     DeleteAccountView,
     EducationArticleViewSet,
     FoodCategoryViewSet,
     FoodViewSet,
     HealthView,
+    LoginView,
     MealRecordViewSet,
     RecommendationRuleViewSet,
     RegisterView,
@@ -49,7 +51,7 @@ router.register("announcements", AnnouncementViewSet, basename="announcements")
 urlpatterns = [
     path("health/", HealthView.as_view(), name="health"),
     path("auth/register/", RegisterView.as_view(), name="register"),
-    path("auth/token/", TokenObtainPairView.as_view(), name="token-obtain-pair"),
+    path("auth/token/", LoginView.as_view(), name="token-obtain-pair"),
     path("auth/token/refresh/", TokenRefreshView.as_view(), name="token-refresh"),
     path("auth/me/", CurrentUserView.as_view(), name="current-user"),
     path("auth/export/", AccountExportView.as_view(), name="account-export"),
@@ -79,5 +81,6 @@ urlpatterns = [
     path("admin/reports/", AdminReportView.as_view(), name="admin-reports"),
     path("admin/users/create/", AdminCreateUserView.as_view(), name="admin-create-user"),
     path("water/today/", TodayWaterView.as_view(), name="today-water"),
+    path("water/daily/", DailyWaterView.as_view(), name="daily-water"),
     path("", include(router.urls)),
 ]
